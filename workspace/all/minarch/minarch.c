@@ -425,9 +425,9 @@ static void SRAM_write(void) {
 		LOG_error("Error writing SRAM data to file\n");
 	}
 
+	fflush(sram_file);
+	fsync(fileno(sram_file));
 	fclose(sram_file);
-
-	sync();
 }
 
 ///////////////////////////////////////
@@ -474,9 +474,9 @@ static void RTC_write(void) {
 		LOG_error("Error writing RTC data to file\n");
 	}
 
+	fflush(rtc_file);
+	fsync(fileno(rtc_file));
 	fclose(rtc_file);
-
-	sync();
 }
 
 ///////////////////////////////////////
@@ -534,6 +534,7 @@ static void State_write(void) { // from picoarch
 	int was_ff = fast_forward;
 	fast_forward = 0;
 
+	FILE *state_file = NULL;
 	void *state = calloc(1, state_size);
 	if (!state) {
 		LOG_error("Couldn't allocate memory for state\n");
@@ -543,7 +544,7 @@ static void State_write(void) { // from picoarch
 	char filename[MAX_PATH];
 	State_getPath(filename);
 	
-	FILE *state_file = fopen(filename, "w");
+	state_file = fopen(filename, "w");
 	if (!state_file) {
 		LOG_error("Error opening state file: %s (%s)\n", filename, strerror(errno));
 		goto error;
@@ -561,9 +562,11 @@ static void State_write(void) { // from picoarch
 
 error:
 	if (state) free(state);
-	if (state_file) fclose(state_file);
-
-	sync();
+	if (state_file) {
+		fflush(state_file);
+		fsync(fileno(state_file));
+		fclose(state_file);
+	}
 	
 	fast_forward = was_ff;
 }

@@ -118,8 +118,6 @@ static inline void GFX_BlitSurfaceExec(SDL_Surface *src, SDL_Rect *srcrect, SDL_
 			DstRect.u32Width = Dst.u32Width;
 			DstRect.u32Height = Dst.u32Height;
 		}
-		if (rotate & 1) FlushCacheNeeded(dst->pixels, dst->pitch, DstRect.s32Ypos, DstRect.u32Width);
-		else FlushCacheNeeded(dst->pixels, dst->pitch, DstRect.s32Ypos, DstRect.u32Height);
 
 		memset(&Opt, 0, sizeof(Opt));
 		if (src->flags & SDL_SRCALPHA) {
@@ -237,7 +235,8 @@ SDL_Surface* PLAT_initVideo(void) {
 void PLAT_quitVideo(void) {
 	SDL_FreeSurface(vid.screen);
 	
-	MI_SYS_Munmap(vid.buffer.vadd, ALIGN4K(PAGE_SIZE));
+	int buffer_size = ALIGN4K(PAGE_SIZE) * PAGE_COUNT;
+	MI_SYS_Munmap(vid.buffer.vadd, ALIGN4K(buffer_size));
 	MI_SYS_MMA_Free(vid.buffer.padd);
 	
 	SDL_Quit();
