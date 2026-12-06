@@ -616,6 +616,7 @@ static int hasRoms(char* dir_name) {
 	char emu_name[256];
 	char rom_path[256];
 
+	if (exactMatch(dir_name, "PORTS")) return 0; // OnionOS port data dir; user-facing folder is "Ports (PORTS)"
 	getEmuName(dir_name, emu_name);
 	
 	// check for emu pak
