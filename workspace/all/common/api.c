@@ -935,8 +935,8 @@ static struct SND_Context {
 	SND_Frame* buffer;		// buf
 	size_t frame_count; 	// buf_len
 	
-	volatile size_t frame_in;  // buf_w
-	volatile size_t frame_out; // buf_r
+	size_t frame_in;  // buf_w
+	size_t frame_out; // buf_r
 
 	double phase;
 	SND_Frame hist[4];
@@ -963,8 +963,8 @@ static void SND_audioCallback(void* userdata, uint8_t* stream, int len) { // pla
 	int16_t *out = (int16_t *)stream;
 	len /= (sizeof(int16_t) * 2);
 	
-	size_t r = snd.frame_out;
-	size_t w = snd.frame_in;
+	size_t r = __atomic_load_n(&snd.frame_out, __ATOMIC_RELAXED);
+	size_t w = __atomic_load_n(&snd.frame_in, __ATOMIC_ACQUIRE);
 	size_t cap = snd.frame_count;
 	
 	while (r != w && len > 0) {
@@ -977,7 +977,7 @@ static void SND_audioCallback(void* userdata, uint8_t* stream, int len) { // pla
 		if (r >= cap) r = 0;
 		len -= 1;
 	}
-	snd.frame_out = r;
+	__atomic_store_n(&snd.frame_out, r, __ATOMIC_RELEASE);
 	
 	// Smoothly fade to zero on underrun instead of clicking or reversing samples
 	while (len > 0) {
@@ -991,11 +991,11 @@ static void SND_audioCallback(void* userdata, uint8_t* stream, int len) { // pla
 static void SND_resizeBuffer(void) { // plat_sound_resize_buffer
 	size_t count = (size_t)(snd.buffer_frames * snd.sample_rate_out / snd.frame_rate);
 	if (count < (size_t)(SAMPLES * 4)) count = SAMPLES * 4;
-	snd.frame_count = count;
-	if (snd.frame_count==0) return;
+	if (count==0) return;
 	
 	SDL_LockAudio();
 	
+	snd.frame_count = count;
 	size_t buffer_bytes = snd.frame_count * sizeof(SND_Frame);
 	snd.buffer = realloc(snd.buffer, buffer_bytes);
 	
@@ -1005,19 +1005,17 @@ static void SND_resizeBuffer(void) { // plat_sound_resize_buffer
 	snd.last_out.right = 0;
 	snd.phase = 0.0;
 	
-	snd.frame_in = 0;
-	snd.frame_out = 0;
+	__atomic_store_n(&snd.frame_in, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&snd.frame_out, 0, __ATOMIC_RELEASE);
 	
 	SDL_UnlockAudio();
 }
 size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_sound_write / plat_sound_write_resample
-	if (snd.frame_count==0 || frame_count==0) return 0;
-	
-	SDL_LockAudio();
-
 	size_t cap = snd.frame_count;
-	size_t w = snd.frame_in;
-	size_t r = snd.frame_out;
+	if (cap==0 || frame_count==0) return 0;
+
+	size_t w = __atomic_load_n(&snd.frame_in, __ATOMIC_RELAXED);
+	size_t r = __atomic_load_n(&snd.frame_out, __ATOMIC_ACQUIRE);
 	size_t avail = (w >= r) ? (w - r) : (cap - r + w);
 
 	// Dynamic Rate Control: nudge resample ratio by +/-0.5% to keep ring buffer near 50%
@@ -1040,18 +1038,10 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
 			size_t next_w = w + 1;
 			if (next_w >= cap) next_w = 0;
 
-			if (next_w == snd.frame_out) {
-				// Ring buffer full: wait briefly for audio callback to drain
-				snd.frame_in = w;
-				int tries = 0;
-				while (tries < 6 && next_w == snd.frame_out) {
-					tries++;
-					SDL_UnlockAudio();
-					SDL_Delay(1);
-					SDL_LockAudio();
-				}
-				if (next_w == snd.frame_out) {
-					// Still full (e.g. fast-forward): drop excess output sample cleanly
+			if (next_w == r) {
+				r = __atomic_load_n(&snd.frame_out, __ATOMIC_ACQUIRE);
+				if (next_w == r) {
+					// Ring buffer full (e.g. fast-forward): drop excess output sample cleanly
 					snd.phase += step;
 					continue;
 				}
@@ -1066,8 +1056,7 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
 		snd.phase -= 1.0;
 	}
 
-	snd.frame_in = w;
-	SDL_UnlockAudio();
+	__atomic_store_n(&snd.frame_in, w, __ATOMIC_RELEASE);
 	
 	return frame_count;
 }
@@ -1088,8 +1077,8 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
 	memset(&snd, 0, sizeof(struct SND_Context));
 	snd.frame_rate = frame_rate > 0 ? frame_rate : 60.0;
 
-	SDL_AudioSpec spec_in;
-	SDL_AudioSpec spec_out;
+	SDL_AudioSpec spec_in = {0};
+	SDL_AudioSpec spec_out = {0};
 
 	spec_in.freq = PLAT_pickSampleRate(sample_rate, MAX_SAMPLE_RATE);
 	spec_in.format = AUDIO_S16;
@@ -1099,7 +1088,7 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
 	
 	if (SDL_OpenAudio(&spec_in, &spec_out)<0) LOG_info("SDL_OpenAudio error: %s\n", SDL_GetError());
 	
-	snd.buffer_frames = 5;
+	snd.buffer_frames = 4;
 	snd.sample_rate_in  = sample_rate;
 	snd.sample_rate_out = spec_out.freq ? spec_out.freq : spec_in.freq;
 	

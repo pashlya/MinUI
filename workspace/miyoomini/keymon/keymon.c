@@ -69,6 +69,7 @@ int axp_write(unsigned char address, unsigned char val) {
 	unsigned char buf[2];
 	int ret;
 	int fd = open(AXPDEV, O_RDWR);
+	if (fd < 0) return -1;
 	ioctl(fd, I2C_TIMEOUT, 5);
 	ioctl(fd, I2C_RETRIES, 1);
 
@@ -106,6 +107,7 @@ int axp_read(unsigned char address) {
 	unsigned char val;
 	int ret;
 	int fd = open(AXPDEV, O_RDWR);
+	if (fd < 0) return -1;
 	ioctl(fd, I2C_TIMEOUT, 5);
 	ioctl(fd, I2C_RETRIES, 1);
 
@@ -157,7 +159,11 @@ void quit(int exitcode) {
 }
 
 static int getADCValue(void) {
-	if (is_plus) return axp_read(0xB9) & 0x7F;
+	if (is_plus) {
+		int val = axp_read(0xB9);
+		if (val < 0) return eased_charge;
+		return val & 0x7F;
+	}
 	
 	ioctl(sar_fd, IOCTL_SAR_SET_CHANNEL_READ_VALUE, &adc_config);
 	
@@ -187,7 +193,7 @@ static int getInt(const char* path) {
 	return i;
 }
 static void putInt(const char* path, int i) {
-	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC);
+	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
 	if (fd<0) return;
 	
 	char buffer[16];
@@ -196,7 +202,11 @@ static void putInt(const char* path, int i) {
 	close(fd);
 }
 static int isCharging(void) {
-	if (is_plus) return (axp_read(0x00) & 0x4) > 0;
+	if (is_plus) {
+		int val = axp_read(0x00);
+		if (val < 0) return is_charging;
+		return (val & 0x4) > 0;
+	}
 	return getInt("/sys/devices/gpiochip0/gpio/gpio59/value");
 }
 static void initADC(void) {

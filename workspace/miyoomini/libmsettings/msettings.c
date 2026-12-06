@@ -125,37 +125,59 @@ void InitSettings(void) {
 	if (shm_fd==-1 && errno==EEXIST) { // already exists
 		puts("Settings client");
 		shm_fd = shm_open(SHM_KEY, O_RDWR, 0644);
-		settings = mmap(NULL, shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+		if (shm_fd>=0) {
+			settings = mmap(NULL, shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+			close(shm_fd);
+			shm_fd = -1;
+		}
+		else {
+			settings = MAP_FAILED;
+		}
 	}
-	else { // host
+	else if (shm_fd>=0) { // host
 		puts("Settings host");
 		is_host = 1;
 		// we created it so set initial size and populate
 		ftruncate(shm_fd, shm_size);
 		settings = mmap(NULL, shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+		close(shm_fd);
+		shm_fd = -1;
 		
-		int fd = open(SettingsPath, O_RDONLY);
-		if (fd>=0) {
-			read(fd, settings, shm_size);
-			if (settings->version==1) {
-				settings->version = 2;
-				settings->headphones = DefaultSettings.headphones;
-				settings->jack = DefaultSettings.jack;
+		if (settings!=MAP_FAILED) {
+			int fd = open(SettingsPath, O_RDONLY);
+			if (fd>=0) {
+				read(fd, settings, shm_size);
+				if (settings->version==1) {
+					settings->version = 2;
+					settings->headphones = DefaultSettings.headphones;
+					settings->jack = DefaultSettings.jack;
+				}
+				close(fd);
 			}
-			close(fd);
+			else {
+				// load defaults
+				memcpy(settings, &DefaultSettings, shm_size);
+			}
 		}
-		else {
-			// load defaults
-			memcpy(settings, &DefaultSettings, shm_size);
-		}
+	}
+	else {
+		settings = MAP_FAILED;
+	}
+	if (settings==MAP_FAILED) {
+		settings = &DefaultSettings;
+		is_host = 0;
 	}
 	printf("brightness: %i\nspeaker: %i\nheadphones: %i\njack: %i\n", settings->brightness, settings->speaker, settings->headphones, settings->jack);
 
-	SetVolume(GetVolume());
-	SetBrightness(GetBrightness());
+	int vol = GetVolume();
+	SetRawVolume(-60 + vol * 3);
+	int bri = GetBrightness();
+	SetRawBrightness(bri==0?6:bri*10);
 }
 void QuitSettings(void) {
-	munmap(settings, shm_size);
+	if (settings && settings!=MAP_FAILED && settings!=&DefaultSettings) {
+		munmap(settings, shm_size);
+	}
 	if (is_host) shm_unlink(SHM_KEY);
 }
 static inline void SaveSettings(void) {
