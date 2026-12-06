@@ -172,6 +172,7 @@ int main(void) {
 	
 	while (!launch && is_charging) {
 		if (screen_on && SDL_GetTicks()-screen_start>=3000) screenOff();
+		usleep(50000);
 	}
 	
 	close(input_fd);

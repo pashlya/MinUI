@@ -48,6 +48,9 @@ mkdir -p "$SHARED_USERDATA_PATH/.minui"
 
 #######################################
 
+export LD_LIBRARY_PATH=$SYSTEM_PATH/lib:$LD_LIBRARY_PATH
+export PATH=$SYSTEM_PATH/bin:$PATH
+
 export CPU_SPEED_MENU=504000
 export CPU_SPEED_GAME=1296000
 export CPU_SPEED_PERF=1488000
@@ -63,11 +66,6 @@ export MIYOO_VERSION=${MIYOO_VERSION#miyoo_version=}
 
 # killall tee # NOTE: killing tee is somehow responsible for audioserver crashes
 rm -f "$SDCARD_PATH/update.log"
-
-#######################################
-
-export LD_LIBRARY_PATH=$SYSTEM_PATH/lib:$LD_LIBRARY_PATH
-export PATH=$SYSTEM_PATH/bin:$PATH
 
 #######################################
 
@@ -129,7 +127,7 @@ if $IS_PLUS; then
 		i=0
 		while [ $i -lt 12 ]; do
 			if ifconfig wlan0 2>/dev/null | grep -q "inet addr:" || ip addr show wlan0 2>/dev/null | grep -q "inet "; then
-				if ntpd -n -q -p pool.ntp.org >/dev/null 2>&1 || ntpdate -t 3 -u time.google.com >/dev/null 2>&1; then
+				if ntpdate -t 3 -u time.google.com >/dev/null 2>&1 || timeout 8 ntpd -n -q -p pool.ntp.org >/dev/null 2>&1; then
 					date +'%F %T' > "$DATETIME_PATH"
 				fi
 				exit 0
@@ -153,7 +151,7 @@ cd $(dirname "$0")
 
 EXEC_PATH=/tmp/minui_exec
 NEXT_PATH="/tmp/next"
-touch "$EXEC_PATH"  && sync
+touch "$EXEC_PATH"
 while [ -f "$EXEC_PATH" ]; do
 	overclock.elf $CPU_SPEED_PERF
 	minui.elf &> $LOGS_PATH/minui.txt

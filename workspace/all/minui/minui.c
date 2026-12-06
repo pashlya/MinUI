@@ -275,14 +275,6 @@ static void Directory_index(Directory* self) {
 	int index = 0;
 	for (int i=0; i<self->entries->count; i++) {
 		Entry* entry = self->entries->items[i];
-		if (map) {
-			char* filename = strrchr(entry->path, '/')+1;
-			char* alias = Hash_get(map, filename);
-			if (alias) {
-				free(entry->name);
-				entry->name = strdup(alias);
-			}
-		}
 		
 		if (prior!=NULL && exactMatch(prior->name, entry->name)) {
 			if (prior->unique) free(prior->unique);
@@ -1321,6 +1313,8 @@ int main (int argc, char *argv[]) {
 	// LOG_info("- power init: %lu\n", SDL_GetTicks() - main_begin);
 	
 	SDL_Surface* version = NULL;
+	char cached_thumb_path[MAX_PATH] = "";
+	SDL_Surface* cached_thumb = NULL;
 	
 	Menu_init();
 	// LOG_info("- menu init: %lu\n", SDL_GetTicks() - main_begin);
@@ -1429,7 +1423,7 @@ int main (int argc, char *argv[]) {
 				}
 			}
 		
-			if (PAD_justRepeated(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) { // previous alpha
+			if (total>0 && PAD_justRepeated(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) { // previous alpha
 				Entry* entry = top->entries->items[selected];
 				int i = entry->alpha-1;
 				if (i>=0) {
@@ -1442,7 +1436,7 @@ int main (int argc, char *argv[]) {
 					}
 				}
 			}
-			else if (PAD_justRepeated(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) { // next alpha
+			else if (total>0 && PAD_justRepeated(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) { // next alpha
 				Entry* entry = top->entries->items[selected];
 				int i = entry->alpha+1;
 				if (i<top->alphas->count) {
@@ -1508,14 +1502,22 @@ int main (int argc, char *argv[]) {
 				tmp[0] = '\0';
 				
 				sprintf(res_path, "%s/.res/%s.png", res_root, res_name);
-				LOG_info("res_path: %s\n", res_path);
-				if (exists(res_path)) {
+				if (!exactMatch(res_path, cached_thumb_path)) {
+					if (cached_thumb) {
+						SDL_FreeSurface(cached_thumb);
+						cached_thumb = NULL;
+					}
+					strncpy(cached_thumb_path, res_path, MAX_PATH - 1);
+					cached_thumb_path[MAX_PATH - 1] = '\0';
+					if (exists(res_path)) {
+						cached_thumb = IMG_Load(res_path);
+					}
+				}
+				if (cached_thumb) {
 					had_thumb = 1;
-					SDL_Surface* thumb = IMG_Load(res_path);
-					ox = MAX(FIXED_WIDTH - FIXED_HEIGHT, (FIXED_WIDTH - thumb->w));
-					oy = (FIXED_HEIGHT - thumb->h) / 2;
-					SDL_BlitSurface(thumb, NULL, screen, &(SDL_Rect){ox,oy});
-					SDL_FreeSurface(thumb);
+					ox = MAX(FIXED_WIDTH - FIXED_HEIGHT, (FIXED_WIDTH - cached_thumb->w));
+					oy = (FIXED_HEIGHT - cached_thumb->h) / 2;
+					SDL_BlitSurface(cached_thumb, NULL, screen, &(SDL_Rect){ox,oy});
 				}
 			}
 			
@@ -1627,6 +1629,7 @@ int main (int argc, char *argv[]) {
 								SCALE1(PADDING+BUTTON_PADDING),
 								SCALE1(PADDING+(j*PILL_SIZE)+4)
 							});
+							SDL_FreeSurface(text);
 						
 							GFX_truncateText(font.large, entry_name, display_name, available_width, SCALE1(BUTTON_PADDING*2));
 						}
@@ -1696,6 +1699,7 @@ int main (int argc, char *argv[]) {
 		}
 	}
 	
+	if (cached_thumb) SDL_FreeSurface(cached_thumb);
 	if (version) SDL_FreeSurface(version);
 
 	Menu_quit();
