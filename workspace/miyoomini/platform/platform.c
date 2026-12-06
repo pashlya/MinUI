@@ -305,14 +305,49 @@ void PLAT_setNearestNeighbor(int enabled) {
 static int next_effect = EFFECT_NONE;
 static int effect_type = EFFECT_NONE;
 void PLAT_setSharpness(int sharpness) {
-	// force effect to reload
-	// on scaling change
-	if (effect_type>=EFFECT_NONE) next_effect = effect_type;
-	effect_type = -1;
+	// handled in selectScaler (Soft = 1x direct MI_GFX bilinear, Crisp = integer prescale + MI_GFX bilinear)
 }
 
 void PLAT_setEffect(int effect) {
 	next_effect = effect;
+	effect_type = effect;
+}
+
+static void applyPostScaleEffect(SDL_Surface* surf, int effect) {
+	if (!surf || !surf->pixels || surf->format->BytesPerPixel != 2) return;
+	uint8_t* base = (uint8_t*)surf->pixels;
+	int w32 = surf->w / 2;
+	int h = surf->h;
+	int pitch = surf->pitch;
+
+	if (effect == EFFECT_LINE) {
+		// Darken every odd physical scanline by 25% (RGB565: 0x39E7 = (0xF800>>2)|(0x07E0>>2)|(0x001F>>2) masked per channel)
+		for (int y = 1; y < h; y += 2) {
+			uint32_t* row = (uint32_t*)(base + y * pitch);
+			for (int x = 0; x < w32; x++) {
+				uint32_t p = row[x];
+				row[x] = p - ((p >> 2) & 0x39E739E7U);
+			}
+		}
+	}
+	else if (effect == EFFECT_GRID) {
+		// 2x2 physical LCD grid: darken odd rows by 25% and odd columns on even rows by 25%
+		for (int y = 0; y < h; y++) {
+			uint32_t* row = (uint32_t*)(base + y * pitch);
+			if (y & 1) {
+				for (int x = 0; x < w32; x++) {
+					uint32_t p = row[x];
+					row[x] = p - ((p >> 2) & 0x39E739E7U);
+				}
+			}
+			else {
+				for (int x = 0; x < w32; x++) {
+					uint32_t p = row[x];
+					row[x] = p - ((p >> 2) & 0x39E70000U);
+				}
+			}
+		}
+	}
 }
 
 void PLAT_vsync(int remaining) {
@@ -320,21 +355,7 @@ void PLAT_vsync(int remaining) {
 }
 
 scaler_t PLAT_getScaler(GFX_Renderer* renderer) {
-	if (effect_type==EFFECT_LINE) {
-		switch (renderer->scale) {
-			case 4:  return scale4x_line;
-			case 3:  return scale3x_line;
-			case 2:  return scale2x_line;
-			default: return scale1x_line;
-		}
-	}
-	else if (effect_type==EFFECT_GRID) {
-		switch (renderer->scale) {
-			case 3:  return scale3x_grid;
-			case 2:  return scale2x_grid;
-		}
-	}
-	
+	// Screen effects (Line / Grid) are applied post-scale in PLAT_flip() to avoid moire.
 	switch (renderer->scale) {
 		case 6:  return scale6x6_n16;
 		case 5:  return scale5x5_n16;
@@ -346,17 +367,22 @@ scaler_t PLAT_getScaler(GFX_Renderer* renderer) {
 }
 
 void PLAT_blitRenderer(GFX_Renderer* renderer) {
-	if (effect_type!=next_effect) {
-		effect_type = next_effect;
-		renderer->blit = PLAT_getScaler(renderer); // refresh the scaler
-	}
+	effect_type = next_effect;
 	void* dst = renderer->dst + (renderer->dst_y * renderer->dst_p) + (renderer->dst_x * FIXED_BPP);
 	((scaler_t)renderer->blit)(renderer->src,dst,renderer->src_w,renderer->src_h,renderer->src_p,renderer->dst_w,renderer->dst_h,renderer->dst_p);
 }
 
 
 void PLAT_flip(SDL_Surface* IGNORED, int sync) {
-	if (!vid.direct) GFX_BlitSurfaceExec(vid.screen, NULL, vid.video, NULL, 0,0,1); // TODO: handle aspect clipping
+	int eff = effect_type;
+	if (!vid.direct) {
+		GFX_BlitSurfaceExec(vid.screen, NULL, vid.video, NULL, 0, 0, eff == EFFECT_NONE ? 1 : 0);
+	}
+	if (eff != EFFECT_NONE) {
+		if (!vid.direct) FlushCacheNeeded(vid.video->pixels, vid.video->pitch, 0, vid.video->h);
+		applyPostScaleEffect(vid.video, eff);
+		FlushCacheNeeded(vid.video->pixels, vid.video->pitch, 0, vid.video->h);
+	}
 	SDL_Flip(vid.video);
 	
 	// swap backbuffer

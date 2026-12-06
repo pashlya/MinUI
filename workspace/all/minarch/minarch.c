@@ -18,6 +18,7 @@
 #include "api.h"
 #include "utils.h"
 #include "scaler.h"
+#include "video_filter.h"
 
 ///////////////////////////////////////
 
@@ -655,6 +656,7 @@ enum {
 	FE_OPT_SCALING,
 	FE_OPT_EFFECT,
 	FE_OPT_SHARPNESS,
+	FE_OPT_FILTER,
 	FE_OPT_TEARING,
 	FE_OPT_OVERCLOCK,
 	FE_OPT_THREAD,
@@ -868,6 +870,16 @@ static struct Config {
 				.values = sharpness_labels,
 				.labels = sharpness_labels,
 			},
+			[FE_OPT_FILTER] = {
+				.key	= "minarch_video_filter",
+				.name	= "Video Filter",
+				.desc	= "Apply a RetroArch CPU video filter (.filt).\nCustom filters can be placed in\n/.userdata/shared/filters/.",
+				.default_value = 0,
+				.value = 0,
+				.count = 1,
+				.values = NULL,
+				.labels = NULL,
+			},
 			[FE_OPT_TEARING] = {
 				.key	= "minarch_prevent_tearing",
 				.name	= "Prevent Tearing",
@@ -995,6 +1007,13 @@ static void Config_syncFrontend(char* key, int value) {
 		renderer.dst_p = 0;
 		i = FE_OPT_SHARPNESS;
 	}
+	else if (exactMatch(key,config.frontend.options[FE_OPT_FILTER].key)) {
+		Option* fopt = &config.frontend.options[FE_OPT_FILTER];
+		const char* fname = (fopt->values && value >= 0 && value < fopt->count) ? fopt->values[value] : "None";
+		VideoFilter_set(fname);
+		renderer.dst_p = 0;
+		i = FE_OPT_FILTER;
+	}
 	else if (exactMatch(key,config.frontend.options[FE_OPT_TEARING].key)) {
 		prevent_tearing = value;
 		i = FE_OPT_TEARING;
@@ -1099,6 +1118,7 @@ static void Config_init(void) {
 	config.initialized = 1;
 }
 static void Config_quit(void) {
+	VideoFilter_quit();
 	if (!config.initialized) return;
 	for (int i=0; core_button_mapping[i].name; i++) {
 		free(core_button_mapping[i].name);
@@ -1203,6 +1223,12 @@ static void Config_load(void) {
 	if (!GFX_supportsOverscan()) {
 		scaling_labels[3] = NULL;
 	}
+
+	// discover RetroArch CPU video filters (.filt)
+	VideoFilter_init();
+	Option* filter_option = &config.frontend.options[FE_OPT_FILTER];
+	filter_option->values = VideoFilter_getLabels(&filter_option->count);
+	filter_option->labels = filter_option->values;
 	
 	char* system_path = SYSTEM_PATH "/system.cfg";
 	
@@ -2504,14 +2530,19 @@ static uint32_t sec_start = 0;
 
 // buffer to convert xrgb8888 to rgb565
 static void* buffer = NULL;
+static size_t buffer_size = 0;
 static void buffer_dealloc(void) {
 	if (!buffer) return;
 	free(buffer);
 	buffer = NULL;
+	buffer_size = 0;
 }
 static void buffer_realloc(int w, int h, int p) {
+	size_t needed = (size_t)(w * FIXED_BPP) * (size_t)h;
+	if (buffer && needed <= buffer_size) return;
 	buffer_dealloc();
-	buffer = malloc((w * FIXED_BPP) * h);
+	buffer = malloc(needed);
+	if (buffer) buffer_size = needed;
 	// LOG_info("buffer_realloc(%i,%i,%i)\n", w,h,p);
 }
 static void buffer_downsample(const void *data, unsigned width, unsigned height, size_t pitch) {
@@ -2666,6 +2697,8 @@ static void selectScaler(int src_w, int src_h, int src_p) {
 		if (r && r<8) scale_y -= 1;
 		
 		scale = MAX(scale_x, scale_y);
+		if (screen_sharpness == SHARPNESS_SOFT) scale = 1; // pass directly to HW bilinear (e.g. Normal2x + Soft = classic Normal2x + Bilinear)
+		if (scale < 1) scale = 1;
 		// if (scale>4) scale = 4;
 		// if (scale>2) scale = 4; // TODO: restore, requires sanity checking
 		
@@ -2800,12 +2833,39 @@ static void video_refresh_callback_main(const void *data, unsigned width, unsign
 
 	fps_ticks += 1;
 	
-	if (downsample) pitch /= 2; // everything expects 16 but we're downsampling from 32
+	if (downsample && !VideoFilter_isOutputBuffer(data)) pitch /= 2; // everything expects 16 but we're downsampling from 32
+
+	const void* frame_data = data;
+	unsigned frame_w = width;
+	unsigned frame_h = height;
+	size_t frame_pitch = pitch;
+	int filtered = 0;
+
+	if (VideoFilter_isActive() && !VideoFilter_isOutputBuffer(data)) {
+		const void* in_ptr = data;
+		size_t in_pitch = pitch;
+		if (downsample) {
+			buffer_realloc(width, height, pitch);
+			buffer_downsample(data, width, height, pitch * 2);
+			in_ptr = buffer;
+			in_pitch = (size_t)width * FIXED_BPP;
+		}
+		void* filt_out = NULL;
+		unsigned filt_w = 0, filt_h = 0;
+		size_t filt_p = 0;
+		if (VideoFilter_process(in_ptr, width, height, in_pitch, &filt_out, &filt_w, &filt_h, &filt_p)) {
+			frame_data = filt_out;
+			frame_w = filt_w;
+			frame_h = filt_h;
+			frame_pitch = filt_p;
+			filtered = 1;
+		}
+	}
 	
 	// if source has changed size (or forced by dst_p==0)
 	// eg. true src + cropped src + fixed dst + cropped dst
-	if (renderer.dst_p==0 || width!=renderer.true_w || height!=renderer.true_h) {
-		selectScaler(width, height, pitch);
+	if (renderer.dst_p==0 || frame_w!=renderer.true_w || frame_h!=renderer.true_h) {
+		selectScaler(frame_w, frame_h, frame_pitch);
 		GFX_clearAll();
 	}
 	
@@ -2818,24 +2878,24 @@ static void video_refresh_callback_main(const void *data, unsigned width, unsign
 		if (scale==-1) scale = 1; // nearest neighbor flag
 		
 		sprintf(debug_text, "%ix%i %ix", renderer.src_w,renderer.src_h, scale);
-		blitBitmapText(debug_text,x,y,(uint16_t*)data,pitch/2, width,height);
+		blitBitmapText(debug_text,x,y,(uint16_t*)frame_data,frame_pitch/2, frame_w,frame_h);
 
 		sprintf(debug_text, "%i,%i %ix%i", renderer.dst_x,renderer.dst_y, renderer.src_w*scale,renderer.src_h*scale);
-		blitBitmapText(debug_text,-x,y,(uint16_t*)data,pitch/2, width,height);
+		blitBitmapText(debug_text,-x,y,(uint16_t*)frame_data,frame_pitch/2, frame_w,frame_h);
 	
 		sprintf(debug_text, "%.01f/%.01f %i%%", fps_double, cpu_double, (int)use_double);
-		blitBitmapText(debug_text,x,-y,(uint16_t*)data,pitch/2, width,height);
+		blitBitmapText(debug_text,x,-y,(uint16_t*)frame_data,frame_pitch/2, frame_w,frame_h);
 	
 		sprintf(debug_text, "%ix%i", renderer.dst_w,renderer.dst_h);
-		blitBitmapText(debug_text,-x,-y,(uint16_t*)data,pitch/2, width,height);
+		blitBitmapText(debug_text,-x,-y,(uint16_t*)frame_data,frame_pitch/2, frame_w,frame_h);
 	}
 	
-	if (downsample) {
+	if (!filtered && downsample && !VideoFilter_isOutputBuffer(data)) {
 		buffer_downsample(data,width,height,pitch*2);
 		renderer.src = buffer;
 	}
 	else {
-		renderer.src = (void*)data;
+		renderer.src = (void*)frame_data;
 	}
 	renderer.dst = screen->pixels;
 	// LOG_info("video_refresh_callback: %ix%i@%i %ix%i@%i\n",width,height,pitch,screen->w,screen->h,screen->pitch);
