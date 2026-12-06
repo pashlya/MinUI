@@ -112,11 +112,32 @@ fi
 #######################################
 
 # init datetime
+if [ -f "$USERDATA_PATH/tz.txt" ]; then
+	export TZ=$(cat "$USERDATA_PATH/tz.txt")
+fi
 if [ -f "$DATETIME_PATH" ] && [ ! -f "$USERDATA_PATH/enable-rtc" ]; then
 	DATETIME=`cat "$DATETIME_PATH"`
 	date +'%F %T' -s "$DATETIME"
 	DATETIME=`date +'%s'`
 	date -u -s "@$DATETIME"
+fi
+
+# background NTP time sync once wlan0 gets an IP
+if $IS_PLUS; then
+	(
+		export LD_PRELOAD=""
+		i=0
+		while [ $i -lt 12 ]; do
+			if ifconfig wlan0 2>/dev/null | grep -q "inet addr:" || ip addr show wlan0 2>/dev/null | grep -q "inet "; then
+				if ntpd -n -q -p pool.ntp.org >/dev/null 2>&1 || ntpdate -t 3 -u time.google.com >/dev/null 2>&1; then
+					date +'%F %T' > "$DATETIME_PATH"
+				fi
+				exit 0
+			fi
+			sleep 5
+			i=$((i + 1))
+		done
+	) &
 fi
 
 #######################################
