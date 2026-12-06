@@ -73,16 +73,16 @@ export PATH=$SYSTEM_PATH/bin:$PATH
 
 if $IS_PLUS; then
 	/customer/app/audioserver -60 & # &> $SDCARD_PATH/audioserver.txt &
-	export LD_PRELOAD=/customer/lib/libpadsp.so
 else
 	if [ -f /customer/lib/libpadsp.so ]; then
 	    LD_PRELOAD=as_preload.so audioserver.mod &
-	    export LD_PRELOAD=libpadsp.so
 	fi
 fi
 
 #######################################
 
+# Start background daemons without libpadsp.so so they never hold MI_AO open
+# when standalone ports stop audioserver.
 lumon.elf & # adjust lcd luma and saturation
 
 if $IS_PLUS; then
@@ -98,6 +98,16 @@ else
 fi
 
 keymon.elf & # &> /mnt/SDCARD/keymon.txt &
+
+#######################################
+
+if $IS_PLUS; then
+	export LD_PRELOAD=/customer/lib/libpadsp.so
+else
+	if [ -f /customer/lib/libpadsp.so ]; then
+	    export LD_PRELOAD=libpadsp.so
+	fi
+fi
 
 #######################################
 

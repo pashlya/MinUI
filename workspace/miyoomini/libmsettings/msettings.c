@@ -8,7 +8,6 @@
 #include <dlfcn.h>
 #include <string.h>
 
-#include <mi_ao.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <linux/i2c.h>
@@ -152,8 +151,6 @@ void InitSettings(void) {
 	}
 	printf("brightness: %i\nspeaker: %i\nheadphones: %i\njack: %i\n", settings->brightness, settings->speaker, settings->headphones, settings->jack);
 
-	MI_AO_Enable(0);
-	MI_AO_EnableChn(0,0);
 	SetVolume(GetVolume());
 	SetBrightness(GetBrightness());
 }
@@ -165,8 +162,8 @@ static inline void SaveSettings(void) {
 	int fd = open(SettingsPath, O_CREAT|O_WRONLY, 0644);
 	if (fd>=0) {
 		write(fd, settings, shm_size);
+		fsync(fd);
 		close(fd);
-		sync();
 	}
 }
 
@@ -199,25 +196,22 @@ void SetRawBrightness(int val) {
 	}
 }
 
-#define MI_AO_SETMUTE	0x4008690d
-static void setMute(int flag) {
-	int fd = open("/dev/mi_ao", O_RDWR); // TODO: can this be kept open?
-	if (fd >= 0) {
-		int buf2[] = {0, flag};
-		uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
-		ioctl(fd, MI_AO_SETMUTE, buf1);
-		close(fd);
-	}
-}
+#define MI_AO_SETVOLUME 0x4008690b
+#define MI_AO_GETVOLUME 0xc008690c
+#define MI_AO_SETMUTE   0x4008690d
 
 void SetRawVolume(int val) {
-	int old; MI_AO_GetVolume(0, &old);
-	// printf("SetRawVolume(%i) // %i\n", val,old); fflush(stdout);
-	if (old!=val) {
-			 if (val==-60) setMute(1);
-		else if (old==-60) setMute(0);
-	}
-	MI_AO_SetVolume(0,val);
+	int fd = open("/dev/mi_ao", O_RDWR);
+	if (fd < 0) return;
+
+	int buf2[] = {0, val};
+	uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
+	ioctl(fd, MI_AO_SETVOLUME, buf1);
+
+	buf2[1] = (val <= -60) ? 1 : 0;
+	ioctl(fd, MI_AO_SETMUTE, buf1);
+
+	close(fd);
 }
 
 int GetJack(void) {
